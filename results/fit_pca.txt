@@ -1,0 +1,9 @@
+ 5 components explain 37.5% of normal variance
+10 components explain 52.7% of normal variance
+15 components explain 62.8% of normal variance
+20 components explain 72.2% of normal variance
+25 components explain 81.1% of normal variance
+30 components explain 88.8% of normal variance
+35 components explain 94.8% of normal variance
+40 components explain 98.9% of normal variance
+Kept 31 components: the fewest reaching 90%

@@ -1,0 +1,4 @@
+Fault-free training: (250000, 55)
+Missing values: 0
+Number of sensor columns: 52
+Readings per run: 500
