@@ -1,39 +1,20 @@
-import pandas as pd
-import numpy as np
-from scipy.stats import chi2
-from sklearn.decomposition import PCA
+"""Step 2: set the T² and SPE alarm limits and check them on unseen fault-free data."""
+from tep_monitor import PCAMonitor, load
 
-normal = pd.read_parquet("DATA/FaultFree_Training.parquet")
-sensors = [c for c in normal.columns if c.startswith(("xmeas", "xmv"))]
-avg = normal[sensors].mean()
-spread = normal[sensors].std()
-scaled = (normal[sensors] - avg) / spread
+normal = load("FaultFree_Training")
+monitor = PCAMonitor().fit(normal)
+print(f"Components kept: {monitor.k}")
+print(f"T2 limit:  {monitor.t2_limit:.2f}")
+print(f"SPE limit: {monitor.spe_limit:.2f}")
 
-K = 31
-alpha = 0.01
-pca = PCA()
-pca.fit(scaled)
-kept = pca.explained_variance_[:K]
-dropped = pca.explained_variance_[K:]
+# Sanity check on the training data: average T2 should be close to k,
+# average SPE close to the total variance of the discarded components.
+t2, spe = monitor.statistics(normal)
+print(f"Average T2 on training data:  {t2.mean():.2f} (expected about {monitor.k})")
+print(f"Average SPE on training data: {spe.mean():.2f} (expected about {monitor.dropped.sum():.2f})")
 
-t2_limit = chi2.ppf(1 - alpha, K)
-
-theta1 = dropped.sum()
-theta2 = (dropped ** 2).sum()
-g = theta2 / theta1
-h = theta1 ** 2 / theta2
-spe_limit = g * chi2.ppf(1 - alpha, h)
-
-print("T2 limit:", round(t2_limit, 2))
-print("SPE limit:", round(spe_limit, 2))
-
-test = pd.read_parquet("DATA/FaultFree_Testing.parquet")
-test_scaled = (test[sensors] - avg) / spread
-scores = pca.transform(test_scaled)[:, :K]
-t2 = ((scores ** 2) / kept).sum(axis=1)
-rebuilt = scores @ pca.components_[:K] + pca.mean_
-spe = ((test_scaled.values - rebuilt) ** 2).sum(axis=1)
-
-print("False alarms, T2 alone:", round((t2 > t2_limit).mean() * 100, 2), "%")
-print("False alarms, SPE alone:", round((spe > spe_limit).mean() * 100, 2), "%")
-print("False alarms, either:", round(((t2 > t2_limit) | (spe > spe_limit)).mean() * 100, 2), "%")
+# False-alarm rate on fault-free test runs, single-reading rule
+t2, spe = monitor.statistics(load("FaultFree_Testing"))
+print(f"False alarms, T2 alone:  {(t2 > monitor.t2_limit).mean() * 100:.2f}%")
+print(f"False alarms, SPE alone: {(spe > monitor.spe_limit).mean() * 100:.2f}%")
+print(f"False alarms, either:    {((t2 > monitor.t2_limit) | (spe > monitor.spe_limit)).mean() * 100:.2f}%")

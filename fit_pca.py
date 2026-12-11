@@ -1,20 +1,11 @@
-import pandas as pd
+"""Step 1: fit PCA on fault-free training data and choose how many components to keep."""
 import numpy as np
-from sklearn.decomposition import PCA
 
-normal = pd.read_parquet("DATA/FaultFree_Training.parquet")
-sensors = [c for c in normal.columns if c.startswith(("xmeas", "xmv"))]
+from tep_monitor import VARIANCE_TARGET, PCAMonitor, load
 
-avg = normal[sensors].mean()
-spread = normal[sensors].std()
-scaled = (normal[sensors] - avg) / spread
+monitor = PCAMonitor().fit(load("FaultFree_Training"))
+cumulative = np.cumsum(monitor.pca.explained_variance_ratio_)
 
-pca = PCA()
-pca.fit(scaled)
-
-cumulative = np.cumsum(pca.explained_variance_ratio_)
-for k in [5, 10, 15, 20, 25, 30]:
-    print(k, "components explain", round(cumulative[k - 1] * 100, 1), "% of normal movement")
-for target in [0.90, 0.95]:
-    k = int(np.argmax(cumulative >= target)) + 1
-    print(target * 100, "% needs", k, "components")
+for k in [5, 10, 15, 20, 25, 30, 35, 40]:
+    print(f"{k:>2} components explain {cumulative[k - 1] * 100:.1f}% of normal variance")
+print(f"Kept {monitor.k} components: the fewest reaching {VARIANCE_TARGET:.0%}")

@@ -1,54 +1,58 @@
-import pandas as pd
+"""Step 3: detection performance on all 20 faults with the 3-in-a-row alarm rule.
+
+A fault counts as detectable only if its test runs raise confirmed alarms
+more often than fault-free runs do (one-sided Fisher exact test, p < 0.01).
+"""
 import numpy as np
-from scipy.stats import chi2
-from sklearn.decomposition import PCA
+import pandas as pd
+from scipy.stats import fisher_exact
 
-normal = pd.read_parquet("DATA/FaultFree_Training.parquet")
-sensors = [c for c in normal.columns if c.startswith(("xmeas", "xmv"))]
-avg = normal[sensors].mean()
-spread = normal[sensors].std()
-scaled = (normal[sensors] - avg) / spread
+from tep_monitor import CONFIRM, FAULTS, RESULTS, TEST_ONSET, PCAMonitor, by_run, confirm, load
 
-K = 31
-alpha = 0.01
-pca = PCA()
-pca.fit(scaled)
-kept = pca.explained_variance_[:K]
-dropped = pca.explained_variance_[K:]
+monitor = PCAMonitor().fit(load("FaultFree_Training"))
 
-t2_limit = chi2.ppf(1 - alpha, K)
-theta1 = dropped.sum()
-theta2 = (dropped ** 2).sum()
-spe_limit = (theta2 / theta1) * chi2.ppf(1 - alpha, theta1 ** 2 / theta2)
 
-onset = 160
+def alarms(df):
+    raw = by_run(monitor.flags(df), df)
+    return raw, confirm(raw)
+
+
+# Baseline: confirmed alarms on fault-free test runs over the same readings
+normal = load("FaultFree_Testing")
+_, normal_alarm = alarms(normal)
+normal_after = normal_alarm[:, TEST_ONSET:]
+normal_hit = normal_after.any(axis=1)
+print(f"Fault-free runs: {normal_after.mean() * 100:.3f}% of readings after {TEST_ONSET} flagged, "
+      f"{normal_hit.mean() * 100:.1f}% of runs contain a confirmed alarm")
+
 rows = []
-for f in range(1, 21):
-    d = pd.read_parquet("DATA/Faulty_Testing.parquet",
-                        filters=[("faultNumber", "==", f)])
-    d = d.sort_values(["simulationRun", "sample"])
-    sc = (d[sensors] - avg) / spread
-    scores = pca.transform(sc)[:, :K]
-    t2 = ((scores ** 2) / kept).sum(axis=1)
-    rebuilt = scores @ pca.components_[:K] + pca.mean_
-    spe = ((sc.values - rebuilt) ** 2).sum(axis=1)
-    alarm = ((t2 > t2_limit) | (spe > spe_limit)).reshape(500, 960)
-    three = alarm.copy()
-    three[:, 2:] = alarm[:, 2:] & alarm[:, 1:-1] & alarm[:, :-2]
-    three[:, :2] = False
-    alarm = three
+for f in FAULTS:
+    d = load("Faulty_Testing", [("faultNumber", "==", f)])
+    raw, alarm = alarms(d)
+    before, after = alarm[:, :TEST_ONSET], alarm[:, TEST_ONSET:]
+    hit = after.any(axis=1)
 
-
-    before = alarm[:, :onset]
-    after = alarm[:, onset:]
-    detected = after.any(axis=1)
-    delay = after.argmax(axis=1)[detected] + 1
+    _, p = fisher_exact([[hit.sum(), (~hit).sum()],
+                         [normal_hit.sum(), (~normal_hit).sum()]], alternative="greater")
+    detectable = bool(p < 0.01)
+    delay = after.argmax(axis=1)[hit] + 1
 
     rows.append({"fault": f,
-                 "false_alarm_%": round(before.mean() * 100, 1),
-                 "missed_%": round((1 - after.mean()) * 100, 1),
-                 "delay_readings": round(delay.mean(), 1) if detected.any() else None,
-                 "runs_detected_%": round(detected.mean() * 100, 1)})
-    print("done fault", f)
+                 "false_alarm_%": before.mean() * 100,
+                 "false_alarm_single_%": raw[:, :TEST_ONSET].mean() * 100,
+                 "missed_%": (1 - after.mean()) * 100,
+                 "delay_readings": delay.mean() if detectable and hit.any() else np.nan,
+                 "runs_alarmed_%": hit.mean() * 100,
+                 "p_vs_normal": p,
+                 "detectable": detectable})
 
-print(pd.DataFrame(rows).to_string(index=False))
+table = pd.DataFrame(rows).round({"false_alarm_%": 1, "false_alarm_single_%": 1, "missed_%": 1,
+                                  "delay_readings": 1, "runs_alarmed_%": 1, "p_vs_normal": 4})
+print(f"\nAlarm rule: {CONFIRM} consecutive flagged readings. Delay in readings (1 reading = 3 min).")
+print(table.to_string(index=False, na_rep="n/a"))
+print(f"\nMean pre-onset false alarms: {table['false_alarm_%'].mean():.1f}% with the {CONFIRM}-in-a-row rule, "
+      f"{table['false_alarm_single_%'].mean():.1f}% with a single-reading rule")
+print("Not distinguishable from normal operation:", table.loc[~table["detectable"], "fault"].tolist())
+
+RESULTS.mkdir(exist_ok=True)
+table.to_csv(RESULTS / "evaluate.csv", index=False)
